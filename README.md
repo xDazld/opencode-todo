@@ -30,14 +30,13 @@ todo feature and is not implemented. The `sql` tool only exposes
 
 ## Install
 
-### In this repository
+Install from GitHub (adds it to the global OpenCode configuration):
 
-The plugin is auto-discovered from `.opencode/plugins/opencode-todo/` when
-OpenCode is started in this directory.
+```bash
+opencode plugin add github:xDazld/opencode-todo#main
+```
 
-### In another project
-
-Add the plugin directory to `opencode.jsonc` (see `opencode.example.jsonc`):
+Or add a local checkout to `opencode.jsonc` (see `opencode.example.jsonc`):
 
 ```jsonc
 {
@@ -45,6 +44,10 @@ Add the plugin directory to `opencode.jsonc` (see `opencode.example.jsonc`):
   "plugins": ["/absolute/path/to/opencode-todo"]
 }
 ```
+
+Load the plugin only once per OpenCode instance. Loading the same plugin both
+globally and from a project-local `.opencode/plugins/` directory causes a
+duplicate registration, and OpenCode reports `Plugin failed: opencode-todo`.
 
 Optional plugin options:
 
