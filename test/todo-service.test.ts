@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "bun:test"
 import { SessionDatabaseManager, ensureTodoSchema, sessionDatabasePath } from "../src/database.ts"
 import { TodoService, findDependencyCycle } from "../src/todo-service.ts"
 import { createHarness } from "./helpers.ts"

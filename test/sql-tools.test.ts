@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "bun:test"
 import { executeSqlTool, executeTodoTool, executeUpdateTodoTool } from "../src/tools.ts"
 import { createHarness } from "./helpers.ts"
 

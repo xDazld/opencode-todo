@@ -129,8 +129,9 @@ Override with:
 ## Development
 
 ```bash
-npm test
+bun install
+bun test
 ```
 
-The tests use Node's built-in test runner and `node:sqlite`; OpenCode's Bun
-runtime uses `bun:sqlite` through the same adapter.
+The project targets Bun, which is also OpenCode's plugin runtime. Tests use
+`bun:test` and the plugin uses Bun's built-in `bun:sqlite` driver.

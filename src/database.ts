@@ -1,8 +1,9 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { Database } from "bun:sqlite"
 
-/** Minimal synchronous SQLite surface used by the plugin, implemented by bun:sqlite and node:sqlite. */
+/** Synchronous SQLite surface used by the plugin, backed by Bun's built-in bun:sqlite. */
 export interface SqlStatement {
   all(...params: unknown[]): unknown[]
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint }
@@ -12,34 +13,6 @@ export interface SqlDatabase {
   exec(sql: string): void
   prepare(sql: string): SqlStatement
   close(): void
-}
-
-type DatabaseFactory = (path: string) => SqlDatabase
-
-let factoryPromise: Promise<DatabaseFactory> | undefined
-
-/**
- * OpenCode runs plugins inside Bun, so bun:sqlite is the native path.
- * Node's built-in node:sqlite keeps the core usable in plain Node test runs.
- */
-async function loadDatabaseFactory(): Promise<DatabaseFactory> {
-  factoryPromise ??= (async () => {
-    try {
-      const bunSqlite = "bun:sqlite"
-      const mod = (await import(bunSqlite)) as { Database: new (file: string) => unknown }
-      return (file: string) => new mod.Database(file) as SqlDatabase
-    } catch (bunError) {
-      try {
-        const mod = await import("node:sqlite")
-        return (file: string) => new mod.DatabaseSync(file) as unknown as SqlDatabase
-      } catch (nodeError) {
-        throw new Error(
-          `No SQLite driver available (tried bun:sqlite and node:sqlite): ${String(bunError)}; ${String(nodeError)}`,
-        )
-      }
-    }
-  })()
-  return factoryPromise
 }
 
 /**
@@ -100,11 +73,9 @@ export class SessionDatabaseManager {
   readonly dataDir: string
 
   private readonly connections = new Map<string, SqlDatabase>()
-  private readonly ready: Promise<DatabaseFactory>
 
-  constructor(dataDir: string, factory?: DatabaseFactory) {
+  constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir)
-    this.ready = factory ? Promise.resolve(factory) : loadDatabaseFactory()
   }
 
   pathFor(sessionID: string): string {
@@ -115,10 +86,9 @@ export class SessionDatabaseManager {
     const cached = this.connections.get(sessionID)
     if (cached) return cached
 
-    const factory = await this.ready
     const file = this.pathFor(sessionID)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    const db = factory(file)
+    const db = new Database(file) as unknown as SqlDatabase
     try {
       db.exec("PRAGMA foreign_keys = ON")
       db.exec("PRAGMA busy_timeout = 5000")

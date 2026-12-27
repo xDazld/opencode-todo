@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "bun:test"
 import { formatTodoChecklist, parseTodoMarkdown, slugifyTodoId } from "../src/markdown.ts"
 
 test("parseTodoMarkdown reads Copilot markdown checklists", () => {
