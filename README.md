@@ -19,7 +19,7 @@ tools and prompt status block, and renders live progress in the TUI.
 | `todo` tool alias | `todo` tool: structured add/update/start/complete/block/depend/undepend/remove/clear/list/ready, and accepts Copilot's markdown `todos` field |
 | `<todo_status>` block in the system prompt | Injected by a `session.hook("context")` whenever the session has todos |
 | Timeline wording: `Todo added`, `Todo started`, `Todo completed`, `Todo blocked`, `Todo dependency`, `Todo updated` | Tool output and RPC events use the same labels |
-| Todo progress panel (`3/5 todos`, `N blocked`) | TUI progress in the composer, prompt footer, sidebar, and a `/todos` session panel |
+| Todo progress panel (`3/5 todos`, `N blocked`) | TUI sidebar progress and todo list |
 | `session.todos_changed` refresh event | RPC event `rpc.opencode-todo.changed`, plus tool-completion fallback refresh in the TUI |
 | Forked sessions keep their todo list | `session.hook("fork")` copies the session database |
 | Deleting a session deletes its todo data | `session.deleted` event removes the database |
@@ -58,7 +58,7 @@ Optional plugin options:
       "package": "/absolute/path/to/opencode-todo",
       "options": {
         "dataDir": "/custom/todo/storage",
-        "composerItems": 8
+        "sidebarItems": 20
       }
     }
   ]
@@ -113,11 +113,9 @@ AND NOT EXISTS (
 
 ## TUI
 
-- Composer above-input panel showing progress and the current todos.
-- `1/5 todos · 1 in progress · 1 blocked` status in the prompt footer.
-- Todo sidebar content with descriptions and dependencies.
-- `/todos` (or `/todo`) opens the full todo panel for the current session.
+- Todo sidebar content with progress, todo statuses, descriptions, and dependencies.
 - Updates live when the model changes todos.
+- Only rendered in the sidebar (`sidebar.content`) so the list does not appear in multiple places at once.
 
 ## Storage
 
