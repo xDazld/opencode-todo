@@ -22,7 +22,7 @@ tools and prompt status block, and renders live progress in the TUI.
 | Todo progress panel (`3/5 todos`, `N blocked`) | TUI sidebar progress and todo list |
 | `session.todos_changed` refresh event | RPC event `rpc.opencode-todo.changed`, plus tool-completion fallback refresh in the TUI |
 | Forked sessions keep their todo list | `session.hook("fork")` copies the session database |
-| Rewinding a session restores its todos | `session.revert.committed` restores the todo/dependency snapshot from before the rewind boundary and prunes later history |
+| Rewinding a session restores its todos | `session.revert.staged` previews the rewind, `session.revert.cleared` (redo) restores it, and `session.revert.committed` makes it permanent and prunes later history |
 | Deleting a session deletes its todo data | `session.deleted` event removes the database |
 
 Copilot's read-only cross-session `session_store` database is not part of the
@@ -84,9 +84,12 @@ Optional plugin options:
 Rewind history is stored in two internal tables alongside the todo tables:
 `__opencode_todo_history` (the todo state after each mutating message) and
 `__opencode_todo_meta` (the baseline captured before the first tracked
-mutation). When OpenCode commits a session revert, the plugin restores the
-snapshot from before the rewind boundary and discards later history. Forked
-sessions inherit the history because the whole session database is copied.
+mutation, plus the pre-revert state used for redo). Undoing a message in
+OpenCode (`session.revert.staged`) previews the restored todo list; `/redo`
+(`session.revert.cleared`) restores the pre-undo list; committing the revert
+(`session.revert.committed`) makes the rewind permanent and discards later
+history. Forked sessions inherit the history because the whole session database
+is copied.
 
 ```sql
 CREATE TABLE todos (

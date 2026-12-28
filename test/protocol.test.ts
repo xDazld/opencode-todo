@@ -18,6 +18,7 @@ test("status vocabulary matches Copilot's SQL check constraint", () => {
     "blocked",
     "dependency added",
     "rewind",
+    "redo",
     "updated",
     "removed",
     "cleared",

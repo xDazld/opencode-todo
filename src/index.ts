@@ -126,18 +126,46 @@ export default Plugin.define({
       }
     })
 
-    // Remove the per-session database when a session is deleted, and restore
-    // todos to the pre-rewind state when OpenCode commits a session revert.
+    // Keep the per-session database in step with OpenCode's session lifecycle:
+    // staged revert previews a rewind, cleared revert redoes it, committed revert
+    // makes it permanent, and deleting a session removes its data.
     const controller = new AbortController()
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.deleted", "session.revert.committed"],
+          types: [
+            "session.deleted",
+            "session.revert.staged",
+            "session.revert.cleared",
+            "session.revert.committed",
+          ],
           signal: controller.signal,
         })) {
           if (event.type === "session.deleted") {
             const sessionID = (event.data as { sessionID?: string } | undefined)?.sessionID
             if (sessionID) manager.remove(sessionID)
+            continue
+          }
+          if (event.type === "session.revert.staged") {
+            const data = event.data as { sessionID?: string; revert?: { messageID?: string } }
+            const sessionID = data.sessionID
+            const messageID = data.revert?.messageID
+            if (!sessionID || !messageID) continue
+            try {
+              await service.stageRewind(sessionID, messageID)
+            } catch (error) {
+              console.error("[opencode-todo] failed to preview todo rewind", error)
+            }
+            continue
+          }
+          if (event.type === "session.revert.cleared") {
+            const sessionID = (event.data as { sessionID?: string } | undefined)?.sessionID
+            if (!sessionID) continue
+            try {
+              await service.clearRewind(sessionID)
+            } catch (error) {
+              console.error("[opencode-todo] failed to redo todo rewind", error)
+            }
             continue
           }
           if (event.type === "session.revert.committed") {

@@ -62,6 +62,7 @@ interface StoredTodoState {
 const HISTORY_TABLE = "__opencode_todo_history"
 const META_TABLE = "__opencode_todo_meta"
 const BASELINE_KEY = "baseline"
+const PRE_REVERT_KEY = "pre_revert"
 
 function parseStoredState(value: string): StoredTodoState {
   try {
@@ -306,6 +307,19 @@ export class TodoService {
     return { todos: snapshot.todos, dependencies: snapshot.dependencies }
   }
 
+  private readMeta(db: SqlDatabase, key: string): string | undefined {
+    const rows = db.prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`).all(key) as Array<{ value: string }>
+    return rows[0]?.value
+  }
+
+  private writeMeta(db: SqlDatabase, key: string, value: string): void {
+    db.prepare(`INSERT OR REPLACE INTO ${META_TABLE} (key, value) VALUES (?, ?)`).run(key, value)
+  }
+
+  private deleteMeta(db: SqlDatabase, key: string): void {
+    db.prepare(`DELETE FROM ${META_TABLE} WHERE key = ?`).run(key)
+  }
+
   /**
    * Records the state from before this session's first tracked todo mutation.
    * Rewinding before every recorded message restores this baseline.
@@ -313,13 +327,9 @@ export class TodoService {
   async ensureBaseline(sessionID: string, snapshot?: TodoSnapshot): Promise<void> {
     const db = await this.database(sessionID)
     ensureTodoSchema(db)
-    const existing = db.prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`).all(BASELINE_KEY)
-    if (existing.length > 0) return
+    if (this.readMeta(db, BASELINE_KEY) !== undefined) return
     const current = snapshot ?? (await this.getSnapshot(sessionID))
-    db.prepare(`INSERT OR REPLACE INTO ${META_TABLE} (key, value) VALUES (?, ?)`).run(
-      BASELINE_KEY,
-      JSON.stringify(this.storedState(current)),
-    )
+    this.writeMeta(db, BASELINE_KEY, JSON.stringify(this.storedState(current)))
   }
 
   /**
@@ -347,56 +357,120 @@ export class TodoService {
    * pruning history at and after that message. Called when OpenCode commits a
    * session revert (rewind).
    */
+  private resolveRestoredState(
+    db: SqlDatabase,
+    messageID: string,
+  ): { state: StoredTodoState; found: boolean } {
+    const baseline = this.readMeta(db, BASELINE_KEY)
+    const historyRows = db
+      .prepare(`SELECT message_id AS messageId, snapshot FROM ${HISTORY_TABLE} ORDER BY message_id`)
+      .all() as Array<{ messageId: string; snapshot: string }>
+
+    if (baseline === undefined && historyRows.length === 0) {
+      return { state: { todos: [], dependencies: [] }, found: false }
+    }
+
+    let state: StoredTodoState =
+      baseline !== undefined ? parseStoredState(baseline) : { todos: [], dependencies: [] }
+    for (const row of historyRows) {
+      if (String(row.messageId) < messageID) state = parseStoredState(row.snapshot)
+      else break
+    }
+    return { state, found: true }
+  }
+
+  private applyState(db: SqlDatabase, state: StoredTodoState): void {
+    db.prepare("DELETE FROM todo_deps").run()
+    db.prepare("DELETE FROM todos").run()
+    for (const todo of state.todos) {
+      db.prepare(
+        `INSERT INTO todos (id, title, description, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, COALESCE(NULLIF(?, ''), datetime('now')), COALESCE(NULLIF(?, ''), datetime('now')))`,
+      ).run(todo.id, todo.title, todo.description, todo.status, todo.createdAt, todo.updatedAt)
+    }
+    const restoredIds = new Set(state.todos.map((todo) => todo.id))
+    for (const dep of state.dependencies) {
+      if (!restoredIds.has(dep.todoId) || !restoredIds.has(dep.dependsOn)) continue
+      db.prepare("INSERT OR IGNORE INTO todo_deps (todo_id, depends_on) VALUES (?, ?)").run(
+        dep.todoId,
+        dep.dependsOn,
+      )
+    }
+  }
+
+  private stateDetails(state: StoredTodoState): string {
+    return state.todos.length === 0
+      ? "cleared"
+      : state.todos.length === 1
+        ? state.todos[0].title
+        : `${state.todos.length} items`
+  }
+
+  /**
+   * Previews a rewind when OpenCode stages a revert (`/undo`). Saves the current
+   * state for a redo (`/redo` clears the staged revert) and does not prune history
+   * yet; commit does that.
+   */
+  async stageRewind(sessionID: string, messageID: string): Promise<MutationResult | undefined> {
+    const to = String(messageID ?? "").trim()
+    if (!to) return undefined
+
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+    const { state: restored, found } = this.resolveRestoredState(db, to)
+    if (!found) return undefined
+
+    const before = await this.getSnapshot(sessionID)
+    this.transaction(db, () => {
+      if (this.readMeta(db, PRE_REVERT_KEY) === undefined) {
+        this.writeMeta(db, PRE_REVERT_KEY, JSON.stringify(this.storedState(before)))
+      }
+      this.applyState(db, restored)
+    })
+
+    return this.finishMutation(sessionID, makeEvent("rewind", this.stateDetails(restored)))
+  }
+
+  /**
+   * Restores the state saved when a revert was staged, for OpenCode's redo
+   * (`session.revert.clear`).
+   */
+  async clearRewind(sessionID: string): Promise<MutationResult | undefined> {
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+    const saved = this.readMeta(db, PRE_REVERT_KEY)
+    if (saved === undefined) return undefined
+
+    const restored = parseStoredState(saved)
+    this.transaction(db, () => {
+      this.applyState(db, restored)
+      this.deleteMeta(db, PRE_REVERT_KEY)
+    })
+
+    return this.finishMutation(sessionID, makeEvent("redo", this.stateDetails(restored)))
+  }
+
+  /**
+   * Restores the todo list and dependencies to the state before `messageID`,
+   * pruning history at and after that message. Called when OpenCode commits a
+   * session revert (rewind).
+   */
   async rewindToMessage(sessionID: string, messageID: string): Promise<MutationResult | undefined> {
     const to = String(messageID ?? "").trim()
     if (!to) return undefined
 
     const db = await this.database(sessionID)
     ensureTodoSchema(db)
-
-    const baselineRows = db
-      .prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`)
-      .all(BASELINE_KEY) as Array<{ value: string }>
-    const historyRows = db
-      .prepare(`SELECT message_id AS messageId, snapshot FROM ${HISTORY_TABLE} ORDER BY message_id`)
-      .all() as Array<{ messageId: string; snapshot: string }>
-
-    if (baselineRows.length === 0 && historyRows.length === 0) return undefined
-
-    let restored: StoredTodoState =
-      baselineRows.length > 0 ? parseStoredState(baselineRows[0].value) : { todos: [], dependencies: [] }
-    for (const row of historyRows) {
-      if (String(row.messageId) < to) restored = parseStoredState(row.snapshot)
-      else break
-    }
+    const { state: restored, found } = this.resolveRestoredState(db, to)
+    if (!found) return undefined
 
     this.transaction(db, () => {
-      db.prepare("DELETE FROM todo_deps").run()
-      db.prepare("DELETE FROM todos").run()
-      for (const todo of restored.todos) {
-        db.prepare(
-          `INSERT INTO todos (id, title, description, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, COALESCE(NULLIF(?, ''), datetime('now')), COALESCE(NULLIF(?, ''), datetime('now')))`,
-        ).run(todo.id, todo.title, todo.description, todo.status, todo.createdAt, todo.updatedAt)
-      }
-      const restoredIds = new Set(restored.todos.map((todo) => todo.id))
-      for (const dep of restored.dependencies) {
-        if (!restoredIds.has(dep.todoId) || !restoredIds.has(dep.dependsOn)) continue
-        db.prepare("INSERT OR IGNORE INTO todo_deps (todo_id, depends_on) VALUES (?, ?)").run(
-          dep.todoId,
-          dep.dependsOn,
-        )
-      }
+      this.applyState(db, restored)
       db.prepare(`DELETE FROM ${HISTORY_TABLE} WHERE message_id >= ?`).run(to)
+      this.deleteMeta(db, PRE_REVERT_KEY)
     })
 
-    const details =
-      restored.todos.length === 0
-        ? "cleared"
-        : restored.todos.length === 1
-          ? restored.todos[0].title
-          : `${restored.todos.length} items`
-    return this.finishMutation(sessionID, makeEvent("rewind", details))
+    return this.finishMutation(sessionID, makeEvent("rewind", this.stateDetails(restored)))
   }
 
   private async finishMutation(
