@@ -36,8 +36,27 @@ CREATE TABLE IF NOT EXISTS todo_deps (
 );
 `
 
+/**
+ * Internal tables that let a session rewind its todo list with the rest of the
+ * conversation. `__opencode_todo_history` stores the todo state after each
+ * mutating message, and `__opencode_todo_meta` stores the baseline state from
+ * before the first tracked mutation.
+ */
+export const TODO_HISTORY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS __opencode_todo_history (
+    message_id TEXT PRIMARY KEY,
+    snapshot TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS __opencode_todo_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+`
+
 export function ensureTodoSchema(db: SqlDatabase): void {
   db.exec(TODO_SCHEMA)
+  db.exec(TODO_HISTORY_SCHEMA)
 }
 
 /**

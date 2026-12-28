@@ -54,6 +54,44 @@ interface RawDependencyRow {
   dependsOn: string
 }
 
+interface StoredTodoState {
+  todos: Todo[]
+  dependencies: TodoDependency[]
+}
+
+const HISTORY_TABLE = "__opencode_todo_history"
+const META_TABLE = "__opencode_todo_meta"
+const BASELINE_KEY = "baseline"
+
+function parseStoredState(value: string): StoredTodoState {
+  try {
+    const parsed = JSON.parse(value) as Partial<StoredTodoState>
+    const todos = Array.isArray(parsed.todos)
+      ? parsed.todos
+          .filter((todo): todo is Todo => Boolean(todo) && typeof todo === "object")
+          .map((todo) => ({
+            id: String(todo.id),
+            title: String(todo.title),
+            description: typeof todo.description === "string" ? todo.description : "",
+            status: isTodoStatus(todo.status) ? todo.status : "pending",
+            createdAt: typeof todo.createdAt === "string" ? todo.createdAt : "",
+            updatedAt: typeof todo.updatedAt === "string" ? todo.updatedAt : "",
+          }))
+      : []
+    const dependencies = Array.isArray(parsed.dependencies)
+      ? parsed.dependencies
+          .filter((dep): dep is TodoDependency => Boolean(dep) && typeof dep === "object")
+          .map((dep) => ({
+            todoId: String(dep.todoId),
+            dependsOn: String(dep.dependsOn),
+          }))
+      : []
+    return { todos, dependencies }
+  } catch {
+    return { todos: [], dependencies: [] }
+  }
+}
+
 const numberValue = (value: number | bigint): number => (typeof value === "bigint" ? Number(value) : value)
 
 function isMissingTable(error: unknown): boolean {
@@ -262,6 +300,103 @@ export class TodoService {
     } catch (error) {
       console.error("[opencode-todo] failed to publish change", error)
     }
+  }
+
+  private storedState(snapshot: TodoSnapshot): StoredTodoState {
+    return { todos: snapshot.todos, dependencies: snapshot.dependencies }
+  }
+
+  /**
+   * Records the state from before this session's first tracked todo mutation.
+   * Rewinding before every recorded message restores this baseline.
+   */
+  async ensureBaseline(sessionID: string, snapshot?: TodoSnapshot): Promise<void> {
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+    const existing = db.prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`).all(BASELINE_KEY)
+    if (existing.length > 0) return
+    const current = snapshot ?? (await this.getSnapshot(sessionID))
+    db.prepare(`INSERT OR REPLACE INTO ${META_TABLE} (key, value) VALUES (?, ?)`).run(
+      BASELINE_KEY,
+      JSON.stringify(this.storedState(current)),
+    )
+  }
+
+  /**
+   * Records the todo state after a mutation made during `messageID`.
+   * Rewinding to a message ID restores the latest state recorded before it.
+   */
+  async recordHistory(
+    sessionID: string,
+    messageID: string | undefined,
+    snapshot?: TodoSnapshot,
+  ): Promise<void> {
+    const id = typeof messageID === "string" ? messageID.trim() : ""
+    if (!id) return
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+    const current = snapshot ?? (await this.getSnapshot(sessionID))
+    db.prepare(
+      `INSERT OR REPLACE INTO ${HISTORY_TABLE} (message_id, snapshot, created_at)
+       VALUES (?, ?, datetime('now'))`,
+    ).run(id, JSON.stringify(this.storedState(current)))
+  }
+
+  /**
+   * Restores the todo list and dependencies to the state before `messageID`,
+   * pruning history at and after that message. Called when OpenCode commits a
+   * session revert (rewind).
+   */
+  async rewindToMessage(sessionID: string, messageID: string): Promise<MutationResult | undefined> {
+    const to = String(messageID ?? "").trim()
+    if (!to) return undefined
+
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+
+    const baselineRows = db
+      .prepare(`SELECT value FROM ${META_TABLE} WHERE key = ?`)
+      .all(BASELINE_KEY) as Array<{ value: string }>
+    const historyRows = db
+      .prepare(`SELECT message_id AS messageId, snapshot FROM ${HISTORY_TABLE} ORDER BY message_id`)
+      .all() as Array<{ messageId: string; snapshot: string }>
+
+    if (baselineRows.length === 0 && historyRows.length === 0) return undefined
+
+    let restored: StoredTodoState =
+      baselineRows.length > 0 ? parseStoredState(baselineRows[0].value) : { todos: [], dependencies: [] }
+    for (const row of historyRows) {
+      if (String(row.messageId) < to) restored = parseStoredState(row.snapshot)
+      else break
+    }
+
+    this.transaction(db, () => {
+      db.prepare("DELETE FROM todo_deps").run()
+      db.prepare("DELETE FROM todos").run()
+      for (const todo of restored.todos) {
+        db.prepare(
+          `INSERT INTO todos (id, title, description, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, COALESCE(NULLIF(?, ''), datetime('now')), COALESCE(NULLIF(?, ''), datetime('now')))`,
+        ).run(todo.id, todo.title, todo.description, todo.status, todo.createdAt, todo.updatedAt)
+      }
+      const restoredIds = new Set(restored.todos.map((todo) => todo.id))
+      for (const dep of restored.dependencies) {
+        if (!restoredIds.has(dep.todoId) || !restoredIds.has(dep.dependsOn)) continue
+        db.prepare("INSERT OR IGNORE INTO todo_deps (todo_id, depends_on) VALUES (?, ?)").run(
+          dep.todoId,
+          dep.dependsOn,
+        )
+      }
+      db.prepare(`DELETE FROM ${HISTORY_TABLE} WHERE message_id >= ?`).run(to)
+    })
+
+    const details =
+      restored.todos.length === 0
+        ? "cleared"
+        : restored.todos.length === 1
+          ? restored.todos[0].title
+          : `${restored.todos.length} items`
+    return this.finishMutation(sessionID, makeEvent("rewind", details))
   }
 
   private async finishMutation(

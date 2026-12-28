@@ -60,6 +60,7 @@ export const TODO_EVENT_TITLES = {
   done: "Todo completed",
   blocked: "Todo blocked",
   "dependency added": "Todo dependency",
+  rewind: "Todo list rewound",
   updated: "Todo updated",
   removed: "Todo removed",
   cleared: "TODO list cleared",

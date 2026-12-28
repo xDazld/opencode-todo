@@ -50,6 +50,7 @@ export default Plugin.define({
             service,
             context.sessionID,
             input as unknown as SqlToolInput,
+            context.messageID,
           )
           return { content: result.content, metadata: result.metadata }
         },
@@ -65,6 +66,7 @@ export default Plugin.define({
             service,
             context.sessionID,
             input as unknown as UpdateTodoToolInput,
+            context.messageID,
           )
           return { content: result.content, metadata: result.metadata }
         },
@@ -80,6 +82,7 @@ export default Plugin.define({
             service,
             context.sessionID,
             input as unknown as TodoToolInput,
+            context.messageID,
           )
           return { content: result.content, metadata: result.metadata }
         },
@@ -90,6 +93,7 @@ export default Plugin.define({
     await ctx.session.hook("context", async (event) => {
       try {
         const snapshot = await service.getSnapshot(event.sessionID)
+        await service.ensureBaseline(event.sessionID, snapshot)
         const text = buildTodoStatus(snapshot)
         if (text) {
           event.system.push({
@@ -122,16 +126,29 @@ export default Plugin.define({
       }
     })
 
-    // Remove the per-session database when the session itself is deleted.
+    // Remove the per-session database when a session is deleted, and restore
+    // todos to the pre-rewind state when OpenCode commits a session revert.
     const controller = new AbortController()
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.deleted"],
+          types: ["session.deleted", "session.revert.committed"],
           signal: controller.signal,
         })) {
-          const sessionID = (event.data as { sessionID?: string } | undefined)?.sessionID
-          if (sessionID) manager.remove(sessionID)
+          if (event.type === "session.deleted") {
+            const sessionID = (event.data as { sessionID?: string } | undefined)?.sessionID
+            if (sessionID) manager.remove(sessionID)
+            continue
+          }
+          if (event.type === "session.revert.committed") {
+            const { sessionID, to } = event.data as { sessionID?: string; to?: string }
+            if (!sessionID || !to) continue
+            try {
+              await service.rewindToMessage(sessionID, to)
+            } catch (error) {
+              console.error("[opencode-todo] failed to rewind todos", error)
+            }
+          }
         }
       } catch (error) {
         if (!controller.signal.aborted) console.error("[opencode-todo] event subscription failed", error)

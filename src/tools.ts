@@ -5,7 +5,7 @@ import {
   type TodoSnapshot,
   type TodoStatus,
 } from "./protocol.ts"
-import { executeSessionSql, formatSqlResult } from "./sql.ts"
+import { executeSessionSql, formatSqlResult, hasWriteStatement, touchesTodoTables } from "./sql.ts"
 import { TodoService, type AddTodoInput } from "./todo-service.ts"
 
 export interface SqlToolInput {
@@ -66,14 +66,18 @@ export async function executeSqlTool(
   service: TodoService,
   sessionID: string,
   input: SqlToolInput,
+  messageID?: string,
 ): Promise<PluginToolResult> {
   if (input.database !== undefined && input.database !== "session") {
     throw new Error(`Error: Unknown database "${input.database}". Only "session" is available.`)
   }
+  const tracksHistory = touchesTodoTables(input.query) && hasWriteStatement(input.query)
+  if (tracksHistory) await service.ensureBaseline(sessionID)
   const db = await manager.get(sessionID)
   const result = await executeSessionSql(db, service, sessionID, input.query)
   if (result.event && !result.event.hidden) {
     await service.notify(sessionID, result.snapshot, result.event)
+    if (tracksHistory) await service.recordHistory(sessionID, messageID, result.snapshot)
   }
   return {
     content: formatSqlResult(result),
@@ -89,8 +93,10 @@ export async function executeUpdateTodoTool(
   service: TodoService,
   sessionID: string,
   input: UpdateTodoToolInput,
+  messageID?: string,
 ): Promise<PluginToolResult> {
   const markdown = typeof input.todos === "string" ? input.todos : ""
+  await service.ensureBaseline(sessionID)
   const result = await service.replaceFromMarkdown(sessionID, markdown)
   if (result.items.length === 0) {
     return {
@@ -98,6 +104,7 @@ export async function executeUpdateTodoTool(
       metadata: snapshotMetadata(result.snapshot),
     }
   }
+  await service.recordHistory(sessionID, messageID, result.snapshot)
   return {
     content: "TODO list updated",
     metadata: snapshotMetadata(result.snapshot, result.event),
@@ -127,6 +134,7 @@ export async function executeTodoTool(
   service: TodoService,
   sessionID: string,
   input: TodoToolInput,
+  messageID?: string,
 ): Promise<PluginToolResult> {
   // Copilot's `update_todo` accepts a markdown checklist as `todos`; support it here too.
   const action =
@@ -140,7 +148,11 @@ export async function executeTodoTool(
           : "list")
 
   if (action === "update" && typeof input.todos === "string" && !input.id) {
-    return executeUpdateTodoTool(service, sessionID, { todos: input.todos })
+    return executeUpdateTodoTool(service, sessionID, { todos: input.todos }, messageID)
+  }
+
+  if (action !== "list" && action !== "ready") {
+    await service.ensureBaseline(sessionID)
   }
 
   if (action === "add") {
@@ -160,6 +172,7 @@ export async function executeTodoTool(
           : []
     if (items.length === 0) throw new Error("No todo items provided")
     const result = await service.addTodos(sessionID, items)
+    await service.recordHistory(sessionID, messageID, result.snapshot)
     return {
       content: formatEventContent(result.event),
       metadata: snapshotMetadata(result.snapshot, result.event),
@@ -170,6 +183,7 @@ export async function executeTodoTool(
   if (shortcutStatus) {
     const id = requireId(input)
     const result = await service.setStatus(sessionID, id, shortcutStatus)
+    await service.recordHistory(sessionID, messageID, result.snapshot)
     return {
       content: formatEventContent(result.event),
       metadata: snapshotMetadata(result.snapshot, result.event),
@@ -189,6 +203,7 @@ export async function executeTodoTool(
         status: input.status,
         dependsOn: input.dependsOn,
       })
+      await service.recordHistory(sessionID, messageID, result.snapshot)
       return {
         content: formatEventContent(result.event),
         metadata: snapshotMetadata(result.snapshot, result.event),
@@ -196,6 +211,7 @@ export async function executeTodoTool(
     }
     case "remove": {
       const result = await service.removeTodo(sessionID, requireId(input))
+      await service.recordHistory(sessionID, messageID, result.snapshot)
       return {
         content: formatEventContent(result.event),
         metadata: snapshotMetadata(result.snapshot, result.event),
@@ -203,6 +219,7 @@ export async function executeTodoTool(
     }
     case "clear": {
       const result = await service.clearTodos(sessionID)
+      await service.recordHistory(sessionID, messageID, result.snapshot)
       return {
         content: formatEventContent(result.event),
         metadata: snapshotMetadata(result.snapshot, result.event),
@@ -215,6 +232,7 @@ export async function executeTodoTool(
       if (targets.length === 0) throw new Error("dependsOnId or dependsOn is required")
       let last: Awaited<ReturnType<TodoService["addDependency"]>> | undefined
       for (const target of targets) last = await service.addDependency(sessionID, todoId, target)
+      if (last) await service.recordHistory(sessionID, messageID, last.snapshot)
       return {
         content: last ? formatEventContent(last.event) : "No dependencies added",
         metadata: snapshotMetadata(last!.snapshot, last!.event),
@@ -227,6 +245,7 @@ export async function executeTodoTool(
       if (targets.length === 0) throw new Error("dependsOnId or dependsOn is required")
       let last: Awaited<ReturnType<TodoService["removeDependency"]>> | undefined
       for (const target of targets) last = await service.removeDependency(sessionID, todoId, target)
+      if (last) await service.recordHistory(sessionID, messageID, last.snapshot)
       return {
         content: last ? formatEventContent(last.event) : "No dependencies removed",
         metadata: snapshotMetadata(last!.snapshot, last!.event),
