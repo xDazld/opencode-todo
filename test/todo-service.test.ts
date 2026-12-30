@@ -220,6 +220,30 @@ test("session databases persist across manager restarts and forks copy the todo 
   }
 })
 
+test("prompt reminders persist per user message and are pruned on rewind", async () => {
+  const harness = createHarness()
+  try {
+    await harness.service.recordPromptReminder("ses_1", "msg_1", "reminder one")
+    await harness.service.recordPromptReminder("ses_1", "msg_2", "reminder two")
+    await harness.service.addTodos("ses_1", [{ id: "a", title: "A" }])
+    await harness.service.recordHistory("ses_1", "msg_1")
+    assert.deepEqual(
+      [...(await harness.service.getPromptReminders("ses_1")).entries()],
+      [
+        ["msg_1", "reminder one"],
+        ["msg_2", "reminder two"],
+      ],
+    )
+    await harness.service.rewindToMessage("ses_1", "msg_2")
+    assert.deepEqual(
+      [...(await harness.service.getPromptReminders("ses_1")).entries()],
+      [["msg_1", "reminder one"]],
+    )
+  } finally {
+    harness.cleanup()
+  }
+})
+
 test("schema matches Copilot's session.db todos and todo_deps tables", async () => {
   const harness = createHarness()
   try {

@@ -61,6 +61,7 @@ interface StoredTodoState {
 
 const HISTORY_TABLE = "__opencode_todo_history"
 const META_TABLE = "__opencode_todo_meta"
+const PROMPT_REMINDERS_TABLE = "__opencode_todo_prompt_reminders"
 const BASELINE_KEY = "baseline"
 const PRE_REVERT_KEY = "pre_revert"
 
@@ -321,6 +322,40 @@ export class TodoService {
   }
 
   /**
+   * Records the `<todo_status>` reminder that belongs to the user prompt
+   * `messageID`. The reminder is attached to the request copy of that message
+   * by the context hook, so the stored and displayed prompt stays unchanged
+   * while later requests keep the same cached prefix for older messages.
+   */
+  async recordPromptReminder(
+    sessionID: string,
+    messageID: string | undefined,
+    reminder: string | undefined,
+  ): Promise<void> {
+    const id = typeof messageID === "string" ? messageID.trim() : ""
+    const text = typeof reminder === "string" ? reminder : ""
+    if (!id || !text) return
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+    db.prepare(
+      `INSERT OR REPLACE INTO ${PROMPT_REMINDERS_TABLE} (message_id, reminder, created_at)
+       VALUES (?, ?, datetime('now'))`,
+    ).run(id, text)
+  }
+
+  /**
+   * Returns the recorded prompt reminders for a session, keyed by user message ID.
+   */
+  async getPromptReminders(sessionID: string): Promise<Map<string, string>> {
+    const db = await this.database(sessionID)
+    ensureTodoSchema(db)
+    const rows = db
+      .prepare(`SELECT message_id AS messageID, reminder FROM ${PROMPT_REMINDERS_TABLE}`)
+      .all() as Array<{ messageID: string; reminder: string }>
+    return new Map(rows.map((row) => [String(row.messageID), String(row.reminder)]))
+  }
+
+  /**
    * Records the state from before this session's first tracked todo mutation.
    * Rewinding before every recorded message restores this baseline.
    */
@@ -467,6 +502,7 @@ export class TodoService {
     this.transaction(db, () => {
       this.applyState(db, restored)
       db.prepare(`DELETE FROM ${HISTORY_TABLE} WHERE message_id >= ?`).run(to)
+      db.prepare(`DELETE FROM ${PROMPT_REMINDERS_TABLE} WHERE message_id >= ?`).run(to)
       this.deleteMeta(db, PRE_REVERT_KEY)
     })
 

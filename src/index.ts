@@ -21,6 +21,51 @@ import {
   type UpdateTodoToolInput,
 } from "./tools.ts"
 
+/**
+ * Returns a request-local copy of a user message with the `<todo_status>`
+ * reminder appended to its last text part. The stored session message is never
+ * modified. If the reminder is already present, the message is returned as-is.
+ */
+export function withPromptReminder<T extends { readonly role?: unknown; readonly content?: unknown }>(
+  message: T,
+  reminder: string,
+): T {
+  const content = message?.content
+  if (typeof content === "string") {
+    if (content.includes(reminder)) return message
+    const text = content.length > 0 ? `${content}\n\n${reminder}` : reminder
+    return cloneMessage(message, text) as T
+  }
+  if (!Array.isArray(content)) return message
+
+  let lastTextIndex = -1
+  for (let index = content.length - 1; index >= 0; index--) {
+    const part = content[index] as { type?: unknown; text?: unknown } | undefined
+    if (part?.type === "text" && typeof part.text === "string") {
+      lastTextIndex = index
+      break
+    }
+  }
+
+  if (lastTextIndex >= 0) {
+    const existing = content[lastTextIndex] as { text: string }
+    if (existing.text.includes(reminder)) return message
+  }
+
+  const nextContent = content.map((part: any, index: number) => {
+    if (index !== lastTextIndex) return part
+    const text = typeof part.text === "string" ? part.text : ""
+    return { ...part, text: text.length > 0 ? `${text}\n\n${reminder}` : reminder }
+  })
+  if (lastTextIndex < 0) nextContent.push({ type: "text", text: reminder })
+  return cloneMessage(message, nextContent) as T
+}
+
+function cloneMessage<T extends object>(message: T, content: unknown): T {
+  const prototype = Object.getPrototypeOf(message)
+  return Object.assign(Object.create(prototype), message, { content }) as T
+}
+
 export default Plugin.define({
   id: "opencode-todo",
   async setup(ctx) {
@@ -90,19 +135,42 @@ export default Plugin.define({
     })
 
     // Copilot appends the <todo_status> block to the user message in a
-    // <system_reminder> when the prompt is sent. Keeping it out of
-    // event.system leaves the system prompt stable for the whole turn, so
-    // prompt caches are not invalidated whenever the todo list changes.
+    // <system_reminder> when the prompt is sent. Record the reminder for the
+    // new user message here without editing the prompt itself: OpenCode stores
+    // and displays event.prompt, so keeping it clean keeps the UI clean too.
+    // The context hook attaches the recorded reminder to the request copy of
+    // the message, leaving the system prompt stable for prompt caching.
     await ctx.session.hook("prompt", async (event) => {
       try {
         const snapshot = await service.getSnapshot(event.sessionID)
         await service.ensureBaseline(event.sessionID, snapshot)
         const reminder = buildTodoStatusReminder(snapshot)
         if (!reminder) return
-        const text = typeof event.prompt?.text === "string" ? event.prompt.text : ""
-        event.prompt.text = text.length > 0 ? `${text}\n\n${reminder}` : reminder
+        await service.recordPromptReminder(event.sessionID, event.messageID, reminder)
       } catch (error) {
-        console.error("[opencode-todo] failed to append <todo_status>", error)
+        console.error("[opencode-todo] failed to record <todo_status>", error)
+      }
+    })
+
+    // Attach each recorded <todo_status> reminder to its user message in the
+    // outgoing request. This is request-local: nothing is persisted back to
+    // the session, so the UI keeps showing only the user's original prompt.
+    await ctx.session.hook("context", async (event) => {
+      try {
+        if (!Array.isArray(event.messages)) return
+        const reminders = await service.getPromptReminders(event.sessionID)
+        if (reminders.size === 0) return
+        for (let index = 0; index < event.messages.length; index++) {
+          const message = event.messages[index]
+          if (message?.role !== "user") continue
+          const messageID = typeof (message as { id?: unknown }).id === "string" ? (message as { id: string }).id : ""
+          if (!messageID) continue
+          const reminder = reminders.get(messageID)
+          if (!reminder) continue
+          event.messages[index] = withPromptReminder(message, reminder)
+        }
+      } catch (error) {
+        console.error("[opencode-todo] failed to attach <todo_status>", error)
       }
     })
 

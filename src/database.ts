@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS __opencode_todo_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS __opencode_todo_prompt_reminders (
+    message_id TEXT PRIMARY KEY,
+    reminder TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now'))
+);
 `
 
 export function ensureTodoSchema(db: SqlDatabase): void {
