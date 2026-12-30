@@ -1,7 +1,7 @@
 {
   "name": "opencode-todo",
   "version": "1.0.0",
-  "description": "GitHub Copilot-style todo tracking for OpenCode: per-session SQLite todos with dependencies, SQL/structured tools, system-prompt status, and a TUI sidebar.",
+  "description": "GitHub Copilot-style todo tracking for OpenCode: per-session SQLite todos with dependencies, SQL/structured tools, prompt status reminders, and a TUI sidebar.",
   "type": "module",
   "license": "MIT",
   "keywords": [

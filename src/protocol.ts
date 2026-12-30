@@ -342,8 +342,8 @@ Every change is persisted per session in the \`todos\` and \`todo_deps\` SQLite 
 /* -------------------------------------------------------------------------- */
 
 /**
- * Builds the `<todo_status>` block Copilot injects into the system prompt.
- * Returns undefined when the session has no todos.
+ * Builds the `<todo_status>` block Copilot embeds in a `<system_reminder>` on
+ * the user message. Returns undefined when the session has no todos.
  */
 export function buildTodoStatus(snapshot: Pick<TodoSnapshot, "todos" | "summary">): string | undefined {
   const { summary } = snapshot
@@ -366,6 +366,18 @@ export function buildTodoStatus(snapshot: Pick<TodoSnapshot, "todos" | "summary"
     "Use sql tool to query ready todos and update status as you work.",
     "</todo_status>",
   ].join("\n")
+}
+
+/**
+ * Builds the `<system_reminder>` wrapper Copilot appends to a user prompt.
+ * Returns undefined when the session has no todos.
+ */
+export function buildTodoStatusReminder(
+  snapshot: Pick<TodoSnapshot, "todos" | "summary">,
+): string | undefined {
+  const status = buildTodoStatus(snapshot)
+  if (!status) return undefined
+  return ["<system_reminder>", status, "</system_reminder>"].join("\n")
 }
 
 export function formatProgress(snapshot: Pick<TodoSnapshot, "summary">): string {

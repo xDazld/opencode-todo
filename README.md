@@ -17,7 +17,7 @@ tools and prompt status block, and renders live progress in the TUI.
 | `sql` tool for the session database | `sql` tool: multi-statement SQLite execution, JSON rows, `Todo added/started/completed/blocked/dependency` timeline summaries |
 | `update_todo` markdown checklist tool | `update_todo` tool with Copilot's description, input schema, and `"TODO list updated"` / `"No TODO items provided"` results |
 | `todo` tool alias | `todo` tool: structured add/update/start/complete/block/depend/undepend/remove/clear/list/ready, and accepts Copilot's markdown `todos` field |
-| `<todo_status>` block in the system prompt | Injected by a `session.hook("context")` whenever the session has todos |
+| `<todo_status>` block in a `<system_reminder>` on the user message | Appended by a `session.hook("prompt")` whenever the session has todos, keeping the system prompt stable for prompt caching |
 | Timeline wording: `Todo added`, `Todo started`, `Todo completed`, `Todo blocked`, `Todo dependency`, `Todo updated` | Tool output and RPC events use the same labels |
 | Todo progress panel (`3/5 todos`, `N blocked`) | TUI sidebar progress and todo list |
 | `session.todos_changed` refresh event | RPC event `rpc.opencode-todo.changed`, plus tool-completion fallback refresh in the TUI |

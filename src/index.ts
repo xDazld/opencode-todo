@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { SessionDatabaseManager, resolveTodoDataDir } from "./database.ts"
 import {
-  buildTodoStatus,
+  buildTodoStatusReminder,
   SQL_TOOL_DESCRIPTION,
   SQL_TOOL_INPUT_SCHEMA,
   TODO_TOOL_DESCRIPTION,
@@ -89,21 +89,20 @@ export default Plugin.define({
       })
     })
 
-    // Copilot injects a <todo_status> block into the model's system prompt.
-    await ctx.session.hook("context", async (event) => {
+    // Copilot appends the <todo_status> block to the user message in a
+    // <system_reminder> when the prompt is sent. Keeping it out of
+    // event.system leaves the system prompt stable for the whole turn, so
+    // prompt caches are not invalidated whenever the todo list changes.
+    await ctx.session.hook("prompt", async (event) => {
       try {
         const snapshot = await service.getSnapshot(event.sessionID)
         await service.ensureBaseline(event.sessionID, snapshot)
-        const text = buildTodoStatus(snapshot)
-        if (text) {
-          event.system.push({
-            type: "text",
-            text,
-            metadata: { source: "opencode-todo" },
-          })
-        }
+        const reminder = buildTodoStatusReminder(snapshot)
+        if (!reminder) return
+        const text = typeof event.prompt?.text === "string" ? event.prompt.text : ""
+        event.prompt.text = text.length > 0 ? `${text}\n\n${reminder}` : reminder
       } catch (error) {
-        console.error("[opencode-todo] failed to inject <todo_status>", error)
+        console.error("[opencode-todo] failed to append <todo_status>", error)
       }
     })
 
