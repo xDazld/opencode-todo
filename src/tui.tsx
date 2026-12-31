@@ -93,7 +93,10 @@ function createTodoView(sessionID: () => string | undefined, rpc: TodoTuiClient)
 function TodoRow(props: { todo: Todo; snapshot: TodoSnapshot; theme: any }) {
   const color = createMemo(() => colorFor(props.todo.status, props.theme))
   const muted = () => props.theme?.text?.muted ?? props.theme?.text?.base ?? "#888888"
-  const blockedBy = () => props.snapshot.blockedBy[props.todo.id] ?? []
+  const blockedBy = () =>
+    (props.snapshot.blockedBy[props.todo.id] ?? []).map(
+      (id) => props.snapshot.todos.find((todo) => todo.id === id)?.title ?? id,
+    )
 
   return (
     <box flexDirection="column">
@@ -106,10 +109,6 @@ function TodoRow(props: { todo: Todo; snapshot: TodoSnapshot; theme: any }) {
       <Show when={blockedBy().length > 0}>
         <text fg={muted()}>  waiting on {blockedBy().join(", ")}</text>
       </Show>
-      <text fg={muted()}>
-        {" "}
-        id: {props.todo.id} · status: {props.todo.status}
-      </text>
     </box>
   )
 }
